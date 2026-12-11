@@ -29,6 +29,7 @@ local running, active, resetRequested = true, false, false
 local pauseRequested = false
 local state, kills, earnedCopper, recoveries = 'IDLE', 0, 0, 0
 local lastKillTime = -100
+local lastKillVictim, lastKillSource = nil, nil
 local dzReady = false
 local waypointImported = false
 local waypointCleared = false
@@ -116,26 +117,22 @@ local function formatMoney(copper)
     local c = copper%10
     return string.format('%dp %dg %ds %dc',p,g,s,c)
 end
-local function killEvent()
-    -- A short duplicate guard helps when one kill generates multiple chat messages.
-    local t = os.clock()
-    if t-lastKillTime < 0.35 then return end
-    lastKillTime = t
-    if active and state == 'MONITOR' then
-        kills = kills+1
-        lastKillAt = now()
-    end
+-- Track kills credited to the character or their verified pets.
+local function killEvent(victim, source, killer)
+    if not active or state ~= 'MONITOR' then return end
+    lastKillAt = now()
+    local t = now()
+    local key = tostring(victim or ''):lower()
+    if key ~= '' and key == lastKillVictim and source ~= lastKillSource
+        and t - lastKillTime <= 1 then return end
+    lastKillTime, lastKillVictim, lastKillSource = t, key, source
+    kills = kills + 1
+    log('Kill timer restarted: '..tostring(victim)..' ('..tostring(killer)..')')
 end
--- Count kills by the character or their verified pets.
-local function onPersonalKill(line)
-    -- Require a named killer while grouped.
-    local members = tonumber(mq.TLO.Group.Members())
-    if members == nil or members > 0 then return end
-    if type(line) ~= 'string' then return end
-    local message = line:gsub('^%b[]%s*', '')
-    if message:match('^You have slain%s+') then killEvent() end
+local function onPersonalKill(_, victim)
+    killEvent(victim, 'personal', 'You')
 end
-mq.event('UPKill1','#*#You have slain #*#',onPersonalKill)
+mq.event('UPKill1','You have slain #1#!',onPersonalKill)
 
 local function isOwnPetKiller(killer)
     local ok, mine = pcall(function()
@@ -175,17 +172,15 @@ local function isOwnPetKiller(killer)
     return ok and mine == true
 end
 
-local function onNamedKill(line)
-    if not active or state ~= 'MONITOR' or type(line) ~= 'string' then return end
-    local killer = line:match('^[^!\r\n]+ [Hh]as been slain by%s+([^!%.\r\n]+)[!%.]?%s*$')
-    if not killer then return end
+local function onNamedKill(_, victim, killer)
+    if not active or state ~= 'MONITOR' or type(killer) ~= 'string' then return end
     killer = killer:match('^%s*(.-)%s*$'):lower()
     local me = tostring(mq.TLO.Me.CleanName() or mq.TLO.Me.Name() or ''):lower()
     if (me ~= '' and killer == me) or isOwnPetKiller(killer) then
-        killEvent()
+        killEvent(victim, 'named', killer)
     end
 end
-mq.event('UPKill2','#*#has been slain by #*#',onNamedKill)
+mq.event('UPKill2','#1# has been slain by #2#!',onNamedKill)
 
 local function interrupt() return not running or not active or resetRequested or pauseRequested end
 local function sleep(ms)
